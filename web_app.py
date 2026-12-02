@@ -63,7 +63,8 @@ st.set_page_config(
     page_title="FundReader · 基金大白话解读",
     page_icon="📈",
     layout="wide",
-    initial_sidebar_state="expanded",
+    # auto：桌面自动展开、手机自动收起，避免小屏幕上侧边栏把输入框整个盖住
+    initial_sidebar_state="auto",
 )
 
 st.markdown(
@@ -86,6 +87,14 @@ st.markdown(
       }
       .fr-muted {color: #6b7280; font-size: .85rem; line-height: 1.7;}
       div[data-testid="stMetricValue"] {font-size: 1.3rem;}
+      /* 手机端：把按钮和标签页做得更好点，手指不容易点歪 */
+      @media (max-width: 640px) {
+        .block-container {padding-left: 1rem; padding-right: 1rem;}
+        div.stButton > button {min-height: 44px;}
+        div[data-testid="stTabs"] [role="tab"] {min-height: 48px;}
+        [data-testid="stExpandSidebarButton"],
+        [data-testid="stSidebarCollapseButton"] {min-width: 44px; min-height: 44px; justify-content: center;}
+      }
     </style>
     """,
     unsafe_allow_html=True,
@@ -477,13 +486,48 @@ def render_fund_disclaimer(stats: dict) -> None:
     )
 
 
+def render_fund_result(result: dict) -> None:
+    """把一只基金的全部解读内容摆到页面上（图表放最前，避免用户以为只有文字）。"""
+    basic = result["basic"]
+    stats = result["stats"]
+
+    st.markdown(
+        f"### {basic['name']} <span class='fr-muted'>（{result['ts_code']}）</span>",
+        unsafe_allow_html=True,
+    )
+    st.caption(f"数据截至 {fmt_date(stats['end_date'])} ｜ 只解读历史，不预测未来")
+
+    st.divider()
+    st.subheader("净值走势")
+    render_figure(
+        build_nav_figure,
+        result,
+        "历史净值走势与回撤（图中数据全部为已经发生的历史）",
+    )
+    st.divider()
+    render_basic(result)
+    st.divider()
+    render_fees(basic)
+    st.divider()
+    render_risk(stats)
+    st.divider()
+    render_holdings(result)
+    st.divider()
+    render_glossary()
+    st.divider()
+    render_fund_disclaimer(stats)
+
+
 def render_fund_tab() -> None:
     st.text_input(
         "基金代码",
         key="code_input",
         max_chars=12,
         placeholder="例如 000001 / 510300 / 002599",
-        help="场外基金直接填 6 位数字；场内 ETF 也填 6 位，程序会自动补 .OF / .SH / .SZ 后缀",
+        help=(
+            "场外基金直接填 6 位数字；场内 ETF 也填 6 位，程序会自动补 .OF / .SH / .SZ 后缀。"
+            "输完可以直接按回车确认，再点下面的按钮查询。"
+        ),
     )
     if st.button("开始解读这只基金", type="primary", key="btn_fund"):
         code = check_code(st.session_state.get("code_input", ""))
@@ -499,41 +543,23 @@ def render_fund_tab() -> None:
         st.warning("还没有配置 TUSHARE_TOKEN，暂时无法查询。配置方法见页面顶部说明。")
         return
 
-    with st.spinner(f"正在获取 {code} 的数据并计算…（首次查询需要几秒到几十秒）"):
+    with st.spinner(f"正在获取 {code} 的数据并计算…（首次通常几秒到二十秒，云端部署可能更久）"):
         try:
             result = load_fund(code)
         except Exception as exc:
             show_error(exc)
+            # 查询失败时保留上一次成功的结果，并说明页面上显示的是哪一只，避免误读
+            last = st.session_state.get("_last_fund")
+            if last and last.get("code") != code:
+                st.caption(
+                    f"下面仍然是上一次成功查询的 {last['code']} 的结果，不是你要查的这一只；"
+                    "把代码改对后重新查询即可覆盖。"
+                )
+                render_fund_result(last["result"])
             return
 
-    basic = result["basic"]
-    stats = result["stats"]
-
-    st.markdown(
-        f"### {basic['name']} <span class='fr-muted'>（{result['ts_code']}）</span>",
-        unsafe_allow_html=True,
-    )
-    st.caption(f"数据截至 {fmt_date(stats['end_date'])} ｜ 只解读历史，不预测未来")
-
-    st.divider()
-    render_basic(result)
-    st.divider()
-    st.subheader("净值走势")
-    render_figure(
-        build_nav_figure,
-        result,
-        "历史净值走势与回撤（图中数据全部为已经发生的历史）",
-    )
-    st.divider()
-    render_fees(basic)
-    st.divider()
-    render_risk(stats)
-    st.divider()
-    render_holdings(result)
-    st.divider()
-    render_glossary()
-    st.divider()
-    render_fund_disclaimer(stats)
+    st.session_state["_last_fund"] = {"code": code, "result": result}
+    render_fund_result(result)
 
 
 # ---------------------------------------------------------------------------
@@ -758,13 +784,24 @@ def render_peer(report) -> None:
 
 
 def render_manager_tab(peers: int) -> None:
+    # 第一次打开经理页时，自动带入另一页已经在看的基金代码，省得重新输一遍
+    inherited = st.session_state.get("fund_query") or (st.session_state.get("code_input") or "").strip()
+    if inherited and not st.session_state.get("_manager_prefilled"):
+        if not st.session_state.get("code_input_manager"):
+            st.session_state["code_input_manager"] = inherited
+            st.session_state["_manager_prefilled_code"] = inherited
+        st.session_state["_manager_prefilled"] = True
+
     st.text_input(
         "基金代码（可以和另一个页面填不同的基金）",
         key="code_input_manager",
         max_chars=12,
         placeholder="例如 000001 / 510300",
-        help="与“大白话解读”页共用同一只基金也可以，直接在左边输入同一个代码",
+        help="与“大白话解读”页共用同一只基金也可以；会尽量自动带入另一页的代码，输完可直接按回车确认。",
     )
+    prefill_code = st.session_state.get("_manager_prefilled_code")
+    if prefill_code and (st.session_state.get("code_input_manager") or "") == prefill_code:
+        st.caption(f"已自动带入另一页的代码 {prefill_code}，可以改成别的基金。")
     if st.button("分析这只基金的经理", type="primary", key="btn_manager"):
         code = check_code(st.session_state.get("code_input_manager", ""))
         if code:
@@ -779,7 +816,7 @@ def render_manager_tab(peers: int) -> None:
         st.warning("还没有配置 TUSHARE_TOKEN，暂时无法查询。配置方法见页面顶部说明。")
         return
 
-    with st.spinner(f"正在统计 {code} 的经理任职表现并采集同类样本…（首次通常要 20~60 秒）"):
+    with st.spinner(f"正在统计 {code} 的经理任职表现并采集同类样本…（首次通常 20~60 秒，云端部署可能 1~2 分钟）"):
         try:
             report = load_manager(code, peers)
         except Exception as exc:
@@ -870,11 +907,17 @@ with st.sidebar:
 
     st.divider()
     st.markdown("**示例代码**")
-    st.markdown(
-        "- `000001` 华夏成长（主动混合）\n"
-        "- `510300` 沪深300ETF（场内）\n"
-        "- `002599` C 类份额（看销售服务费）"
-    )
+    st.caption("点一下即填入上面两页的输入框，再点查询按钮即可。")
+    for ex_code, ex_name in (
+        ("000001", "华夏成长（主动混合）"),
+        ("510300", "沪深300ETF（场内）"),
+        ("002599", "C 类份额（看销售服务费）"),
+    ):
+        if st.button(f"{ex_code} {ex_name}", key=f"ex_{ex_code}", use_container_width=True):
+            st.session_state["code_input"] = ex_code
+            st.session_state["code_input_manager"] = ex_code
+            st.session_state["_manager_prefilled"] = True
+            st.rerun()
     st.divider()
     st.caption("数据来源：tushare。所有指标都是对历史数据的统计，不预测未来，不构成投资建议。")
 
