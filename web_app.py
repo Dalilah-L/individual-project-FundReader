@@ -456,6 +456,115 @@ def render_holdings(result: dict) -> None:
     )
 
 
+def _holdings_total_ratio(holdings) -> float | None:
+    if holdings is None or holdings.empty:
+        return None
+    total = 0.0
+    ok = False
+    for _, row in holdings.iterrows():
+        try:
+            v = float(row.get("stk_mkv_ratio"))
+        except (TypeError, ValueError):
+            continue
+        if pd.isna(v):
+            continue
+        total += v
+        ok = True
+    return total if ok else None
+
+
+def _concentration_label(total_ratio: float | None) -> str:
+    if total_ratio is None:
+        return "暂无数据"
+    if total_ratio >= 60:
+        return "非常集中"
+    if total_ratio >= 40:
+        return "比较集中"
+    if total_ratio >= 20:
+        return "中等集中"
+    return "比较分散"
+
+
+def render_fund_summary(result: dict) -> None:
+    """在大白话解读之后，综合展示基金各方面历史表现（仅历史统计，不构成建议）。"""
+    st.subheader("综合总结")
+    basic = result.get("basic", {})
+    stats = result.get("stats", {})
+    mdd = stats.get("max_drawdown") or {}
+
+    total_ratio = _holdings_total_ratio(result.get("holdings"))
+    concentration = _concentration_label(total_ratio)
+
+    fee_m = safe_float(basic.get("m_fee"))
+    fee_c = safe_float(basic.get("c_fee"))
+    if fee_m is not None and fee_c is not None:
+        fee_text = f"管理费 {fee_m:g}%/年 + 托管费 {fee_c:g}%/年（合计 {fee_m + fee_c:.2f}%/年）"
+    elif fee_m is not None or fee_c is not None:
+        parts = []
+        if fee_m is not None:
+            parts.append(f"管理费 {fee_m:g}%/年")
+        if fee_c is not None:
+            parts.append(f"托管费 {fee_c:g}%/年")
+        fee_text = "，".join(parts)
+    else:
+        fee_text = "费率信息不完整"
+
+    mdd_value = mdd.get("value")
+    if mdd_value is not None and mdd_value < 0:
+        mdd_text = f"{fmt_pct(mdd_value, 2)}（1万元最难受时约剩 {10000 * (1 + mdd_value):,.0f} 元）"
+    elif mdd_value is not None:
+        mdd_text = fmt_pct(mdd_value, 2)
+    else:
+        mdd_text = "数据不足"
+
+    ann = stats.get("annualized")
+    ann_text = fmt_pct(ann, 2, signed=True) if ann is not None else "成立时间较短/数据不足，未展示"
+    monthly_win = stats.get("monthly_win")
+    month_text = (
+        f"过去 {stats.get('month_count')} 个完整月份中约 {monthly_win * 100:.0f}% 月份上涨"
+        if monthly_win is not None and stats.get("month_count")
+        else "月度数据不足"
+    )
+    hold_text = (
+        f"前十大持仓合计约 {total_ratio:.1f}%（{concentration}）"
+        if total_ratio is not None
+        else "未取到可计算的持仓占比数据"
+    )
+
+    rows = [
+        {"方面": "历史表现", "情况": f"统计区间 {stats.get('days', '—')} 天，累计 {fmt_pct(stats.get('cumulative'), 2, signed=True)}，年化 {ann_text}"},
+        {"方面": "风险特征", "情况": f"最大回撤 {mdd_text}；波动分档 {stats.get('vol_label', '未知')}（年化波动 {fmt_pct(stats.get('volatility'), 2)}）"},
+        {"方面": "费用情况", "情况": fee_text + "；费用已从净值中扣除，买卖时可能另有申赎费"},
+        {"方面": "持仓结构", "情况": hold_text},
+        {"方面": "上涨月份占比", "情况": month_text},
+    ]
+    st.table(pd.DataFrame(rows))
+
+    # 一句话综合描述（纯历史事实，不做建议）
+    parts = []
+    cum = stats.get("cumulative")
+    if cum is not None:
+        parts.append("区间内整体" + ("上涨" if cum > 0 else "下跌" if cum < 0 else "持平"))
+    if mdd_value is not None and mdd_value < -0.2:
+        parts.append("中途回撤较深")
+    elif mdd_value is not None:
+        parts.append("中途回撤相对有限")
+    if total_ratio is not None and total_ratio >= 40:
+        parts.append("持仓偏集中")
+    elif total_ratio is not None:
+        parts.append("持仓相对分散")
+    if stats.get("vol_label"):
+        parts.append(f"历史波动{stats.get('vol_label')}")
+
+    summary_text = "，".join(parts) if parts else "历史数据有限"
+    st.markdown(
+        '<div class="fr-tip"><b>一句话历史概括：</b>'
+        + summary_text
+        + "。<br><br>以上为基于公开历史数据的客观统计，不代表未来表现，也不构成买入或卖出建议。</div>",
+        unsafe_allow_html=True,
+    )
+
+
 def render_glossary() -> None:
     with st.expander("术语小抄：下次看到这些词不用慌"):
         glossary = [
@@ -732,6 +841,65 @@ def render_manager_history(report) -> None:
     )
 
 
+def render_manager_summary(report) -> None:
+    """基金经理业绩分析后的综合总结（仅历史统计，不构成建议）。"""
+    st.subheader("综合总结")
+    tenure = report.tenure or {}
+    mdd = tenure.get("max_drawdown") or {}
+    rows = [
+        {"方面": "任职表现", "情况": f"任职 {tenure.get('days', '—')} 天（{fmt_years(tenure.get('days', 0))}），累计 {fmt_pct(tenure.get('cumulative'), 2, signed=True)}，年化 {fmt_pct(tenure.get('annualized'), 2, signed=True)}"},
+        {"方面": "回撤与波动", "情况": f"任期最大回撤 {fmt_pct(mdd.get('value'), 2)}；波动分档 {tenure.get('volatility_label', '未知')}（年化波动 {fmt_pct(tenure.get('volatility'), 2)}）"},
+    ]
+
+    # history
+    if report.hist_valid > 0:
+        rows.append({
+            "方面": "历史任职记录",
+            "情况": f"可统计 {report.hist_valid} 段：上涨 {report.hist_positive} 段、下跌 {report.hist_valid - report.hist_positive} 段；年化均值约 {fmt_pct(report.hist_mean_ann, 2, signed=True)}，回撤中位数约 {fmt_pct(report.hist_median_mdd, 2)}",
+        })
+    else:
+        rows.append({"方面": "历史任职记录", "情况": "可用于可靠统计的历史任职片段不足"})
+
+    # peer
+    if report.peer_reason or report.peer_count < 3:
+        peer_text = report.peer_reason or "同类有效样本不足，本次未做对比"
+    else:
+        peer_text = (
+            f"样本 {report.peer_count} 只同类基金；任期年化位次 {report.peer_rank}/{report.peer_count}，"
+            f"本基金 {fmt_pct(tenure.get('annualized'), 2, signed=True)} vs 同类中位数 {fmt_pct(report.peer_ann_median, 2, signed=True)}；"
+            f"回撤 {fmt_pct(mdd.get('value'), 2)} vs 同类中位数 {fmt_pct(report.peer_mdd_median, 2)}"
+        )
+    rows.append({"方面": "同类小样本对比", "情况": peer_text})
+
+    # scope note
+    manager_count = len(report.current_infos) if report.current_infos else 1
+    rows.append({"方面": "管理信息", "情况": f"当前统计对象：{report.primary_name}；当前在任经理共 {manager_count} 位（多经理共同管理时业绩归因更复杂）"})
+
+    st.table(pd.DataFrame(rows))
+
+    parts = []
+    cum = tenure.get("cumulative")
+    if cum is not None:
+        parts.append("任期整体" + ("上涨" if cum > 0 else "下跌" if cum < 0 else "持平"))
+    if mdd.get("value") is not None and mdd.get("value") < -0.2:
+        parts.append("任期内经历过较深回撤")
+    if report.peer_count >= 3 and report.peer_rank is not None:
+        if report.peer_ann_median is not None and tenure.get("annualized") is not None:
+            if tenure.get("annualized") >= report.peer_ann_median:
+                parts.append("同类小样本中年化不低于中位数")
+            else:
+                parts.append("同类小样本中年化低于中位数")
+    if report.hist_valid > 0:
+        parts.append(f"历史任职上涨片段 {report.hist_positive}/{report.hist_valid}")
+    summary_text = "，".join(parts) if parts else "历史数据有限"
+    st.markdown(
+        '<div class="fr-tip"><b>一句话历史概括：</b>'
+        + summary_text
+        + "。<br><br>以上为基于公开历史数据的客观统计，不代表未来表现，也不构成买入或卖出建议。</div>",
+        unsafe_allow_html=True,
+    )
+
+
 def render_peer(report) -> None:
     st.subheader("和同类基金比一比（小样本参考）")
 
@@ -783,6 +951,26 @@ def render_peer(report) -> None:
     st.markdown('<div class="fr-tip">' + "<br><br>".join(notes) + "</div>", unsafe_allow_html=True)
 
 
+def render_manager_content(report) -> None:
+    render_manager_header(report)
+    st.divider()
+    render_manager_tenure(report)
+    st.divider()
+
+    st.subheader("任期净值对比")
+    render_figure(
+        build_manager_figure,
+        report,
+        "上任前后净值对比（任职起始日归一为 1，虚线为同类样本平均）",
+    )
+
+    st.divider()
+    render_current_managers(report)
+    render_manager_history(report)
+    st.divider()
+    render_peer(report)
+
+
 def render_manager_tab(peers: int) -> None:
     # 第一次打开经理页时，自动带入另一页已经在看的基金代码，省得重新输一遍
     inherited = st.session_state.get("fund_query") or (st.session_state.get("code_input") or "").strip()
@@ -823,23 +1011,176 @@ def render_manager_tab(peers: int) -> None:
             show_error(exc)
             return
 
-    render_manager_header(report)
-    st.divider()
-    render_manager_tenure(report)
-    st.divider()
+    render_manager_content(report)
 
-    st.subheader("任期净值对比")
-    render_figure(
-        build_manager_figure,
-        report,
-        "上任前后净值对比（任职起始日归一为 1，虚线为同类样本平均）",
+
+def render_combined_summary_tab(peers: int) -> None:
+    """把基金大白话解读 + 基金经理业绩分析综合成一个总结页。"""
+    st.markdown("#### 输入基金代码，生成综合总结")
+    st.caption("这个页面会把「大白话解读」和「基金经理业绩分析」两部分结果合在一起看；只做历史统计，不预测未来、不构成投资建议。")
+
+    inherited = st.session_state.get("fund_query") or st.session_state.get("manager_query") or (st.session_state.get("code_input") or "").strip()
+    if inherited and not st.session_state.get("_summary_prefilled"):
+        if not st.session_state.get("code_input_summary"):
+            st.session_state["code_input_summary"] = inherited
+            st.session_state["_summary_prefilled_code"] = inherited
+        st.session_state["_summary_prefilled"] = True
+
+    st.text_input(
+        "基金代码",
+        key="code_input_summary",
+        max_chars=12,
+        placeholder="例如 000001 / 510300 / 002599",
+        help="会尽量自动带入你在其他页面输入过的代码。",
+    )
+    prefill_code = st.session_state.get("_summary_prefilled_code")
+    if prefill_code and (st.session_state.get("code_input_summary") or "") == prefill_code:
+        st.caption(f"已自动带入代码 {prefill_code}，可以改成别的基金。")
+
+    if st.button("生成综合总结", type="primary", key="btn_summary"):
+        code = check_code(st.session_state.get("code_input_summary", ""))
+        if code:
+            st.session_state["summary_query"] = code
+
+    code = st.session_state.get("summary_query", "")
+    if not code:
+        st.info("输入 6 位基金代码，然后点「生成综合总结」。")
+        return
+    if not TUSHARE_TOKEN:
+        st.warning("还没有配置 TUSHARE_TOKEN，暂时无法查询。配置方法见页面顶部说明。")
+        return
+
+    with st.spinner(f"正在生成 {code} 的综合总结（会同时获取基金数据和经理数据，首次可能需要 30~90 秒）…"):
+        try:
+            fund_result = load_fund(code)
+        except Exception as exc:
+            st.error("基金大白话解读部分获取失败，无法生成综合总结。")
+            show_error(exc)
+            return
+        try:
+            manager_report = load_manager(code, peers)
+        except Exception as exc:
+            manager_report = None
+            manager_error = exc
+
+    # 顶部总览
+    basic = fund_result.get("basic", {})
+    stats = fund_result.get("stats", {})
+    mdd = stats.get("max_drawdown") or {}
+    st.markdown(f"### {basic.get('name', '')} <span class='fr-muted'>（{fund_result.get('ts_code', code)}）</span>", unsafe_allow_html=True)
+    st.caption("综合展示：基金历史表现 + 费用/持仓 + 经理任职表现 + 同类小样本对比（历史统计，不构成投资建议）")
+
+    total_ratio = _holdings_total_ratio(fund_result.get("holdings"))
+    concentration = _concentration_label(total_ratio)
+    ann = stats.get("annualized")
+    fund_metrics = [
+        ("统计区间", f"{stats.get('days', '—')} 天", f"截至 {fmt_date(stats.get('end_date'))}"),
+        ("累计涨跌", fmt_pct(stats.get("cumulative"), 2, signed=True), "历史区间总涨跌"),
+        ("年化收益", fmt_pct(ann, 2, signed=True) if ann is not None else "—", "历史平均摊到每年"),
+        ("最大回撤", fmt_pct(mdd.get("value"), 2), "历史最难受时刻"),
+    ]
+    metric_row(fund_metrics)
+
+    # 一、基金大白话解读（综合）
+    st.divider()
+    st.subheader("一、基金大白话解读（历史表现）")
+    render_figure(build_nav_figure, fund_result, "历史净值走势与回撤（图中数据全部为已经发生的历史）")
+    st.divider()
+    render_basic(fund_result)
+    st.divider()
+    render_fees(basic)
+    st.divider()
+    render_risk(stats)
+    st.divider()
+    render_holdings(fund_result)
+    st.divider()
+    render_fund_summary(fund_result)
+
+    # 二、基金经理业绩分析（综合）
+    st.divider()
+    st.subheader("二、基金经理业绩分析（历史统计）")
+    if manager_report is None:
+        st.warning("经理业绩分析部分暂时未能生成（不影响上面的基金解读）。")
+        show_error(manager_error)
+    else:
+        render_manager_content(manager_report)
+        st.divider()
+        render_manager_summary(manager_report)
+
+    # 三、最终综合结论
+    st.divider()
+    st.subheader("三、最终综合总结（两部分合并）")
+    fee_m = safe_float(basic.get("m_fee"))
+    fee_c = safe_float(basic.get("c_fee"))
+    if fee_m is not None and fee_c is not None:
+        fee_text = f"管理费{fee_m:g}%+托管费{fee_c:g}%/年"
+    else:
+        fee_text = "费率信息不完整"
+
+    rows = [
+        {"维度": "基金历史表现", "综合情况": f"累计 {fmt_pct(stats.get('cumulative'), 2, signed=True)}，年化 {fmt_pct(stats.get('annualized'), 2, signed=True)}，上涨月份占比 {fmt_pct(stats.get('monthly_win'), 0) if stats.get('monthly_win') is not None else '—'}"},
+        {"维度": "风险/回撤", "综合情况": f"最大回撤 {fmt_pct(mdd.get('value'), 2)}；波动 {stats.get('vol_label', '未知')}（年化 {fmt_pct(stats.get('volatility'), 2)}）"},
+        {"维度": "费用与持仓", "综合情况": f"{fee_text}；前十大持仓占比 {f'{total_ratio:.1f}%' if total_ratio is not None else '—'}（{concentration}）"},
+    ]
+
+    if manager_report is not None:
+        tenure = manager_report.tenure or {}
+        tmdd = tenure.get("max_drawdown") or {}
+        peer_text = manager_report.peer_reason or "同类有效样本不足"
+        if manager_report.peer_count >= 3 and manager_report.peer_rank:
+            peer_text = f"同类样本{manager_report.peer_count}只中排第{manager_report.peer_rank}位（年化 {fmt_pct(tenure.get('annualized'), 2, signed=True)} vs 中位数 {fmt_pct(manager_report.peer_ann_median, 2, signed=True)}）"
+        rows.extend([
+            {"维度": "经理任职表现", "综合情况": f"{manager_report.primary_name} 任职 {tenure.get('days', '—')} 天，累计 {fmt_pct(tenure.get('cumulative'), 2, signed=True)}，年化 {fmt_pct(tenure.get('annualized'), 2, signed=True)}，任期回撤 {fmt_pct(tmdd.get('value'), 2)}"},
+            {"维度": "经理历史/同类对比", "综合情况": f"历史可统计 {manager_report.hist_valid} 段（涨 {manager_report.hist_positive}/跌 {manager_report.hist_valid - manager_report.hist_positive}）；{peer_text}"},
+        ])
+    else:
+        rows.append({"维度": "经理任职表现", "综合情况": "本次未获取到经理分析数据（见上方提示）"})
+
+    st.table(pd.DataFrame(rows))
+
+    # final plain-language summary
+    final_parts = []
+    cum = stats.get("cumulative")
+    if cum is not None:
+        final_parts.append("从基金自身看，历史区间整体" + ("上涨" if cum > 0 else "下跌" if cum < 0 else "持平"))
+    if mdd.get("value") is not None:
+        final_parts.append(f"历史最大回撤为 {fmt_pct(mdd.get('value'), 1)}")
+    if total_ratio is not None:
+        final_parts.append(f"前十大持仓{concentration}（约 {total_ratio:.1f}%）")
+    if manager_report is not None:
+        t = manager_report.tenure or {}
+        if t.get("cumulative") is not None:
+            final_parts.append(f"当前统计经理任期内累计 {fmt_pct(t.get('cumulative'), 1, signed=True)}")
+        if manager_report.peer_count >= 3 and manager_report.peer_ann_median is not None and t.get("annualized") is not None:
+            if t.get("annualized") >= manager_report.peer_ann_median:
+                final_parts.append("任期年化不低于同类小样本中位数")
+            else:
+                final_parts.append("任期年化低于同类小样本中位数")
+
+    st.markdown(
+        '<div class="fr-tip"><b>最终综合一句话（历史事实）：</b>'
+        + ("；".join(final_parts) if final_parts else "历史数据有限")
+        + "。<br><br>本页把“基金大白话解读”和“基金经理业绩分析”合并展示，仅用于理解历史表现与风险特征；"
+        + "不预测未来收益，不构成任何买入/卖出/持有建议。</div>",
+        unsafe_allow_html=True,
     )
 
-    st.divider()
-    render_current_managers(report)
-    render_manager_history(report)
-    st.divider()
-    render_peer(report)
+    with st.expander("这几个数字到底怎么理解"):
+        st.markdown(
+            "- **任期年化**：把任期总涨跌平均摊到每一年，不代表每年都这样。\n"
+            "- **任期最大回撤**：任期内从高点到低点的最大跌幅，反映最难受时的历史体验。\n"
+            "- **同类对比**：小样本历史对比，不是全市场排名，也不是能力证明。\n"
+            "- **综合总结**：把基金本身和经理任期放在一起看，帮助理解历史表现与风险，不用于预测未来。"
+        )
+
+    st.markdown(
+        '<div class="fr-warn">'
+        "<b>基金经理过往历史业绩不代表未来表现，基金历史表现也不代表未来收益。</b><br>"
+        "<b>本综合总结不构成任何投资建议。</b><br><br>"
+        "请结合自己的风险承受能力独立判断，避免仅凭历史高收益或短期排名做决定。"
+        "</div>",
+        unsafe_allow_html=True,
+    )
 
     with st.expander("这几个数字到底怎么理解"):
         st.markdown(
@@ -887,8 +1228,8 @@ with st.sidebar:
     peers = st.slider(
         "同类对比样本数",
         min_value=3,
-        max_value=12,
-        value=8,
+        max_value=20,
+        value=20,
         help="数值越大多抓几只同类基金，结果更稳，但等待时间更长、更容易触发接口限流。",
     )
     if st.button("清空缓存 / 重新拉取", help="tushare 数据更新后，或想换一批同类样本时点这里。"):
@@ -939,13 +1280,16 @@ if not TUSHARE_TOKEN:
         "云端：在 Streamlit Secrets 里配置同名变量。左侧「密钥体检 → 怎么配置」有完整示例。"
     )
 
-tab_fund, tab_manager = st.tabs(["🧾 基金大白话解读", "👤 基金经理业绩分析"])
+tab_fund, tab_manager, tab_summary = st.tabs(["🧾 基金大白话解读", "👤 基金经理业绩分析", "📌 综合总结"])
 
 with tab_fund:
     render_fund_tab()
 
 with tab_manager:
     render_manager_tab(peers)
+
+with tab_summary:
+    render_combined_summary_tab(peers)
 
 st.divider()
 st.caption(
