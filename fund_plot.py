@@ -114,6 +114,26 @@ def _format_date_axis(ax) -> None:
     ax.tick_params(axis="y", labelsize=9, colors="#555555")
 
 
+def _clamp01(x: float) -> float:
+    return max(0.0, min(1.0, x))
+
+
+def _score_linear(value: Optional[float], good: float, bad: float) -> Optional[float]:
+    """把 value 线性映射到 0-100；value 越接近 good 越高，越接近 bad 越低。"""
+    if value is None:
+        return None
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return None
+    if pd.isna(v):
+        return None
+    if good == bad:
+        return 50.0
+    t = (v - bad) / (good - bad)
+    return round(_clamp01(t) * 100, 1)
+
+
 def _add_disclaimer(fig, extra: str = "") -> None:
     """在图底部加红色风险提示。"""
     text = "数据来源：tushare 公开基金数据 ｜ 历史数据不代表未来表现，不构成任何投资建议"
@@ -434,3 +454,96 @@ def plot_manager_tenure(report, outdir: Optional[Path] = None) -> Path:
         f"_{_safe_filename(manager_name)}任期净值对比.png"
     )
     return _save_fig(fig, outdir / filename)
+
+
+# ---------------------------------------------------------------------------
+# 图 3：综合总结雷达图（历史统计可视化，不构成建议）
+# ---------------------------------------------------------------------------
+
+def build_summary_radar_figure(summary: dict):
+    """
+    构造综合总结蛛网图，返回 matplotlib Figure（不写磁盘）。
+
+    summary 结构示例：
+    {
+      "title": "...",
+      "dimensions": [
+          {"name": "历史收益", "score": 72, "note": "年化 8.2%（历史）"},
+          ...
+      ],
+      "footnote": "..."
+    }
+    score 为 0-100 的历史统计可视化分；None 表示数据不足。
+    """
+    setup_chinese_font()
+    dims = summary.get("dimensions") or []
+    if len(dims) < 3:
+        raise PlotError("可用于综合总结的维度不足，暂时无法生成雷达图。")
+
+    labels = [d.get("name", "") for d in dims]
+    raw_scores = [d.get("score") for d in dims]
+    values = [50.0 if s is None else float(s) for s in raw_scores]
+    missing = [s is None for s in raw_scores]
+
+    n = len(labels)
+    angles = np.linspace(0, 2 * np.pi, n, endpoint=False).tolist()
+    values_plot = values + values[:1]
+    angles_plot = angles + angles[:1]
+
+    fig = plt.figure(figsize=(8.8, 7.2))
+    ax = fig.add_subplot(111, polar=True)
+    fig.subplots_adjust(top=0.84, bottom=0.18, left=0.10, right=0.90)
+
+    # 背景网格
+    ax.set_theta_offset(np.pi / 2)
+    ax.set_theta_direction(-1)
+    ax.set_ylim(0, 100)
+    ax.set_thetagrids(np.degrees(angles), labels)
+    ax.set_rgrids([20, 40, 60, 80, 100], labels=["20", "40", "60", "80", "100"], fontsize=8, color="#888888")
+    ax.grid(color="#d9d9d9", linestyle="--", linewidth=0.8)
+    ax.spines["polar"].set_color("#cccccc")
+
+    # 数据区域
+    ax.plot(angles_plot, values_plot, color="#1f6feb", linewidth=2.0, label="历史统计可视化分")
+    ax.fill(angles_plot, values_plot, color="#1f6feb", alpha=0.18)
+
+    # 各维度点
+    for angle, score, miss in zip(angles, values, missing):
+        color = "#bbbbbb" if miss else "#1f6feb"
+        ax.scatter([angle], [score], s=34, color=color, zorder=5)
+
+    # 在点外侧标注分值
+    for angle, score, miss, label in zip(angles, values, missing, labels):
+        txt = "缺失" if miss else f"{score:.0f}"
+        r = min(112, score + 10)
+        ha = "center"
+        if abs(angle - 0) < 0.01 or abs(angle - np.pi) < 0.01:
+            ha = "center"
+        elif angle < np.pi:
+            ha = "left"
+        else:
+            ha = "right"
+        ax.text(angle, r, txt, ha=ha, va="center", fontsize=9, color="#666666" if miss else "#1f6feb")
+
+    title = summary.get("title") or "基金综合总结（历史统计）"
+    fig.suptitle(title, fontsize=14, fontweight="bold", y=0.97)
+    fig.text(0.5, 0.915, "蛛网图展示各维度历史统计可视化分（0-100，越靠外表示该维度历史表现/条件越强）；灰点表示数据不足。", ha="center", fontsize=9, color="#666666")
+
+    note_lines = []
+    for d in dims:
+        name = d.get("name", "")
+        note = d.get("note", "")
+        score = d.get("score")
+        prefix = "数据不足" if score is None else f"{float(score):.0f}分"
+        if note:
+            note_lines.append(f"{name}：{prefix}，{note}")
+        else:
+            note_lines.append(f"{name}：{prefix}")
+    # show compact notes at bottom
+    wrapped = " | ".join(note_lines[:3])
+    wrapped2 = " | ".join(note_lines[3:])
+    extra = wrapped + ("\n" + wrapped2 if wrapped2 else "")
+    fig.text(0.5, 0.07, extra, ha="center", va="bottom", fontsize=8, color="#555555", linespacing=1.5)
+
+    _add_disclaimer(fig, extra="本图仅为历史数据可视化汇总，不预测未来，不构成买入/卖出/持有建议。")
+    return fig

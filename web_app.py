@@ -53,7 +53,7 @@ from fund_interpret import (
     share_class,
 )
 from fund_manager_analysis import ManagerDataMissingError, analyze_manager
-from fund_plot import build_manager_figure, build_nav_figure
+from fund_plot import build_manager_figure, build_nav_figure, build_summary_radar_figure
 
 # ---------------------------------------------------------------------------
 # 页面基础设置（必须是第一个 Streamlit 调用）
@@ -214,6 +214,10 @@ def safe_float(value) -> Optional[float]:
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+def _clamp01(x: float) -> float:
+    return max(0.0, min(1.0, float(x)))
 
 
 def check_code(raw: str) -> Optional[str]:
@@ -1080,136 +1084,124 @@ def render_combined_summary_tab(peers: int) -> None:
     stats = fund_result.get("stats", {})
     mdd = stats.get("max_drawdown") or {}
     st.markdown(f"### {basic.get('name', '')} <span class='fr-muted'>（{fund_result.get('ts_code', code)}）</span>", unsafe_allow_html=True)
-    st.caption("综合展示：基金历史表现 + 费用/持仓 + 经理任职表现 + 同类小样本对比（历史统计，不构成投资建议）")
+    st.caption("综合总结：把“基金历史表现”和“基金经理业绩分析”汇总成一张蛛网图（仅历史统计，不构成投资建议）")
 
     total_ratio = _holdings_total_ratio(fund_result.get("holdings"))
     concentration = _concentration_label(total_ratio)
+
+    # ---- 维度打分（0-100，仅用于历史可视化，不是评级/建议）----
+    # 历史收益：年化映射（-20% -> 0分，+20% -> 100分）
     ann = stats.get("annualized")
-    fund_metrics = [
-        ("统计区间", f"{stats.get('days', '—')} 天", f"截至 {fmt_date(stats.get('end_date'))}"),
-        ("累计涨跌", fmt_pct(stats.get("cumulative"), 2, signed=True), "历史区间总涨跌"),
-        ("年化收益", fmt_pct(ann, 2, signed=True) if ann is not None else "—", "历史平均摊到每年"),
-        ("最大回撤", fmt_pct(mdd.get("value"), 2), "历史最难受时刻"),
-    ]
-    metric_row(fund_metrics)
+    score_return = None
+    if ann is not None:
+        score_return = _clamp01((float(ann) - (-0.20)) / (0.20 - (-0.20))) * 100
 
-    # 一、基金大白话解读（综合）
-    st.divider()
-    st.subheader("一、基金大白话解读（历史表现）")
-    render_figure(build_nav_figure, fund_result, "历史净值走势与回撤（图中数据全部为已经发生的历史）")
-    st.divider()
-    render_basic(fund_result)
-    st.divider()
-    render_fees(basic)
-    st.divider()
-    render_risk(stats)
-    st.divider()
-    render_holdings(fund_result)
-    st.divider()
-    render_fund_summary(fund_result)
+    # 回撤控制：回撤越浅越高（-50% -> 0分，0% -> 100分）
+    mdd_val = mdd.get("value")
+    score_drawdown = None
+    if mdd_val is not None:
+        score_drawdown = _clamp01((float(mdd_val) - (-0.50)) / (0.0 - (-0.50))) * 100
 
-    # 二、基金经理业绩分析（综合）
-    st.divider()
-    st.subheader("二、基金经理业绩分析（历史统计）")
-    if manager_report is None:
-        st.warning("经理业绩分析部分暂时未能生成（不影响上面的基金解读）。")
-        show_error(manager_error)
-    else:
-        render_manager_content(manager_report)
-        st.divider()
-        render_manager_summary(manager_report)
+    # 波动控制：波动越低越高（35% -> 0分，5% -> 100分）
+    vol = stats.get("volatility")
+    score_vol = None
+    if vol is not None:
+        score_vol = _clamp01((0.35 - float(vol)) / (0.35 - 0.05)) * 100
 
-    # 三、最终综合结论
-    st.divider()
-    st.subheader("三、最终综合总结（两部分合并）")
+    # 费用友好：费率越低越高（2% -> 0分，0.2% -> 100分）
     fee_m = safe_float(basic.get("m_fee"))
     fee_c = safe_float(basic.get("c_fee"))
-    if fee_m is not None and fee_c is not None:
-        fee_text = f"管理费{fee_m:g}%+托管费{fee_c:g}%/年"
+    fee_s = safe_float(basic.get("s_fee"))
+    fee_total = None
+    fee_parts = []
+    for v in (fee_m, fee_c, fee_s):
+        if v is not None:
+            fee_parts.append(float(v))
+    if fee_parts:
+        fee_total = sum(fee_parts)
+        score_fee = _clamp01((2.0 - fee_total) / (2.0 - 0.2)) * 100
     else:
-        fee_text = "费率信息不完整"
+        score_fee = None
 
-    rows = [
-        {"维度": "基金历史表现", "综合情况": f"累计 {fmt_pct(stats.get('cumulative'), 2, signed=True)}，年化 {fmt_pct(stats.get('annualized'), 2, signed=True)}，上涨月份占比 {fmt_pct(stats.get('monthly_win'), 0) if stats.get('monthly_win') is not None else '—'}"},
-        {"维度": "风险/回撤", "综合情况": f"最大回撤 {fmt_pct(mdd.get('value'), 2)}；波动 {stats.get('vol_label', '未知')}（年化 {fmt_pct(stats.get('volatility'), 2)}）"},
-        {"维度": "费用与持仓", "综合情况": f"{fee_text}；前十大持仓占比 {f'{total_ratio:.1f}%' if total_ratio is not None else '—'}（{concentration}）"},
-    ]
+    # 持仓分散：前十大占比越低越分散（80% -> 0分，20% -> 100分）
+    score_div = None
+    if total_ratio is not None:
+        score_div = _clamp01((80.0 - float(total_ratio)) / (80.0 - 20.0)) * 100
 
+    # 经理任职表现：任期年化映射（-20% -> 0分，+20% -> 100分）
+    score_manager = None
+    manager_note = "未获取到经理分析数据"
+    score_peer = None
+    peer_note = "同类有效样本不足"
     if manager_report is not None:
         tenure = manager_report.tenure or {}
-        tmdd = tenure.get("max_drawdown") or {}
-        peer_text = manager_report.peer_reason or "同类有效样本不足"
-        if manager_report.peer_count >= 3 and manager_report.peer_rank:
-            peer_text = f"同类样本{manager_report.peer_count}只中排第{manager_report.peer_rank}位（年化 {fmt_pct(tenure.get('annualized'), 2, signed=True)} vs 中位数 {fmt_pct(manager_report.peer_ann_median, 2, signed=True)}）"
-        rows.extend([
-            {"维度": "经理任职表现", "综合情况": f"{manager_report.primary_name} 任职 {tenure.get('days', '—')} 天，累计 {fmt_pct(tenure.get('cumulative'), 2, signed=True)}，年化 {fmt_pct(tenure.get('annualized'), 2, signed=True)}，任期回撤 {fmt_pct(tmdd.get('value'), 2)}"},
-            {"维度": "经理历史/同类对比", "综合情况": f"历史可统计 {manager_report.hist_valid} 段（涨 {manager_report.hist_positive}/跌 {manager_report.hist_valid - manager_report.hist_positive}）；{peer_text}"},
-        ])
+        t_ann = tenure.get("annualized")
+        if t_ann is not None:
+            score_manager = _clamp01((float(t_ann) - (-0.20)) / (0.20 - (-0.20))) * 100
+            manager_note = f"{manager_report.primary_name} 任期年化 {fmt_pct(t_ann, 2, signed=True)}"
+        else:
+            manager_note = f"{manager_report.primary_name} 任期年化数据不足"
+
+        # 同类位置：按样本内百分位（越靠前越高）
+        if manager_report.peer_count >= 3 and manager_report.peer_rank is not None:
+            rank = int(manager_report.peer_rank)
+            n = int(manager_report.peer_count)
+            score_peer = _clamp01((n - rank) / max(1, n - 1)) * 100
+            peer_note = f"同类样本{n}只中第{rank}位（年化 {fmt_pct(t_ann, 2, signed=True)} vs 中位数 {fmt_pct(manager_report.peer_ann_median, 2, signed=True)}）"
+        elif manager_report.peer_reason:
+            peer_note = manager_report.peer_reason
     else:
-        rows.append({"维度": "经理任职表现", "综合情况": "本次未获取到经理分析数据（见上方提示）"})
+        manager_note = "本次经理分析未获取到（见下方提示）"
 
-    st.table(pd.DataFrame(rows))
+    radar_summary = {
+        "title": f"{basic.get('name', '')} 综合总结（历史统计）",
+        "dimensions": [
+            {"name": "历史收益", "score": None if score_return is None else round(score_return, 1), "note": f"年化 {fmt_pct(ann, 2, signed=True)}（历史）" if ann is not None else "年化数据不足"},
+            {"name": "回撤控制", "score": None if score_drawdown is None else round(score_drawdown, 1), "note": f"最大回撤 {fmt_pct(mdd_val, 2)}"},
+            {"name": "波动控制", "score": None if score_vol is None else round(score_vol, 1), "note": f"年化波动 {fmt_pct(vol, 2)}（{stats.get('vol_label', '未知')}）"},
+            {"name": "费用友好", "score": None if score_fee is None else round(score_fee, 1), "note": (f"年费合计约 {fee_total:.2f}%" if fee_total is not None else "费率信息不完整")},
+            {"name": "持仓分散", "score": None if score_div is None else round(score_div, 1), "note": (f"前十大占比 {total_ratio:.1f}%（{concentration}）" if total_ratio is not None else "持仓占比数据不足")},
+            {"name": "经理任职表现", "score": None if score_manager is None else round(score_manager, 1), "note": manager_note},
+            {"name": "同类相对位置", "score": None if score_peer is None else round(score_peer, 1), "note": peer_note},
+        ],
+    }
 
-    # final plain-language summary
-    final_parts = []
-    cum = stats.get("cumulative")
-    if cum is not None:
-        final_parts.append("从基金自身看，历史区间整体" + ("上涨" if cum > 0 else "下跌" if cum < 0 else "持平"))
-    if mdd.get("value") is not None:
-        final_parts.append(f"历史最大回撤为 {fmt_pct(mdd.get('value'), 1)}")
+    render_figure(build_summary_radar_figure, radar_summary, "综合总结蛛网图（历史统计可视化）")
+
+    # 维度说明表（简短，不重复前两页细节）
+    dim_rows = []
+    for d in radar_summary["dimensions"]:
+        s = d.get("score")
+        dim_rows.append({
+            "维度": d.get("name"),
+            "可视化分(0-100)": "数据不足" if s is None else f"{float(s):.0f}",
+            "历史事实": d.get("note", ""),
+        })
+    st.dataframe(pd.DataFrame(dim_rows), hide_index=True)
+    st.caption("说明：分数是把历史指标做线性映射后的可视化结果，便于一眼看全貌；不是评级、不是排名、不是投资建议。")
+
+    # 简短综合事实（合并两部分）
+    st.markdown("#### 综合事实（简版）")
+    fact_lines = []
+    fact_lines.append(f"- 基金历史：累计 {fmt_pct(stats.get('cumulative'), 2, signed=True)}，年化 {fmt_pct(ann, 2, signed=True)}，最大回撤 {fmt_pct(mdd_val, 2)}，波动 {stats.get('vol_label', '未知')}。")
     if total_ratio is not None:
-        final_parts.append(f"前十大持仓{concentration}（约 {total_ratio:.1f}%）")
+        fact_lines.append(f"- 费用/持仓：{('年费合计约 %.2f%%' % fee_total) if fee_total is not None else '费率信息不完整'}；前十大持仓占比 {total_ratio:.1f}%（{concentration}）。")
+    else:
+        fact_lines.append(f"- 费用/持仓：{('年费合计约 %.2f%%' % fee_total) if fee_total is not None else '费率信息不完整'}；持仓占比数据不足。")
     if manager_report is not None:
         t = manager_report.tenure or {}
-        if t.get("cumulative") is not None:
-            final_parts.append(f"当前统计经理任期内累计 {fmt_pct(t.get('cumulative'), 1, signed=True)}")
-        if manager_report.peer_count >= 3 and manager_report.peer_ann_median is not None and t.get("annualized") is not None:
-            if t.get("annualized") >= manager_report.peer_ann_median:
-                final_parts.append("任期年化不低于同类小样本中位数")
-            else:
-                final_parts.append("任期年化低于同类小样本中位数")
-
-    st.markdown(
-        '<div class="fr-tip"><b>最终综合一句话（历史事实）：</b>'
-        + ("；".join(final_parts) if final_parts else "历史数据有限")
-        + "。<br><br>本页把“基金大白话解读”和“基金经理业绩分析”合并展示，仅用于理解历史表现与风险特征；"
-        + "不预测未来收益，不构成任何买入/卖出/持有建议。</div>",
-        unsafe_allow_html=True,
-    )
-
-    with st.expander("这几个数字到底怎么理解"):
-        st.markdown(
-            "- **任期年化**：把任期总涨跌平均摊到每一年，不代表每年都这样。\n"
-            "- **任期最大回撤**：任期内从高点到低点的最大跌幅，反映最难受时的历史体验。\n"
-            "- **同类对比**：小样本历史对比，不是全市场排名，也不是能力证明。\n"
-            "- **综合总结**：把基金本身和经理任期放在一起看，帮助理解历史表现与风险，不用于预测未来。"
-        )
+        tmdd = t.get("max_drawdown") or {}
+        peer_txt = peer_note
+        fact_lines.append(f"- 经理任职：{manager_report.primary_name} 任职 {t.get('days', '—')} 天，任期累计 {fmt_pct(t.get('cumulative'), 2, signed=True)}，任期年化 {fmt_pct(t.get('annualized'), 2, signed=True)}，任期回撤 {fmt_pct(tmdd.get('value'), 2)}。")
+        fact_lines.append(f"- 同类小样本：{peer_txt}。")
+    else:
+        fact_lines.append("- 经理任职/同类对比：本次未获取到经理分析数据。")
+    st.markdown("\n".join(fact_lines))
 
     st.markdown(
         '<div class="fr-warn">'
-        "<b>基金经理过往历史业绩不代表未来表现，基金历史表现也不代表未来收益。</b><br>"
-        "<b>本综合总结不构成任何投资建议。</b><br><br>"
-        "请结合自己的风险承受能力独立判断，避免仅凭历史高收益或短期排名做决定。"
-        "</div>",
-        unsafe_allow_html=True,
-    )
-
-    with st.expander("这几个数字到底怎么理解"):
-        st.markdown(
-            "- **任期年化**：把他上任以来的总涨跌，平均摊到每一年。比如两年涨 21%，大约折合 10%/年。"
-            "但它不是“每年稳稳 10%”，中间可能一年涨 40%、一年跌 20%。\n"
-            "- **任期最大回撤**：从任期内最高点跌到最低点的幅度，告诉你“最难受的时候有多难受”。"
-            "回撤不等于最终亏损：之后涨回来只是浮亏，低点卖出才会变成真亏。\n"
-            "- **任职时长**：时间越短，年化越容易被一两波行情放大，参考价值越低。\n"
-            "- **同类对比**：只是拿一小批同类型基金做参照，不是评奖，也不是排名榜。"
-        )
-
-    st.markdown(
-        '<div class="fr-warn">'
-        "<b>基金经理过往历史业绩不代表未来表现，</b><br>"
-        "<b>不能用来预判以后收益，不构成任何投资建议。</b><br><br>"
-        "同一位经理换了基金、换了市场环境，结果可能完全不同；历史高收益也可能伴随更大的回撤。"
-        "请结合自己的风险承受能力，独立做决定。"
+        "<b>说明：</b>本页为“基金大白话解读 + 基金经理业绩分析”的综合可视化汇总，仅基于历史数据。"
+        "分数和位置不代表未来表现，也不构成任何买入/卖出/持有建议。"
         "</div>",
         unsafe_allow_html=True,
     )
