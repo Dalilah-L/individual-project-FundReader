@@ -638,6 +638,8 @@ def render_fund_result(result: dict) -> None:
     st.divider()
     render_holdings(result)
     st.divider()
+    render_fund_radar(result)
+    st.divider()
     render_glossary()
     st.divider()
     render_fund_disclaimer(stats)
@@ -967,6 +969,88 @@ def render_peer(report) -> None:
     st.markdown('<div class="fr-tip">' + "<br><br>".join(notes) + "</div>", unsafe_allow_html=True)
 
 
+def render_fund_radar(result: dict) -> None:
+    basic = result.get("basic", {})
+    stats = result.get("stats", {})
+    mdd = stats.get("max_drawdown") or {}
+    total_ratio = _holdings_total_ratio(result.get("holdings"))
+    concentration = _concentration_label(total_ratio)
+
+    ann = stats.get("annualized")
+    score_return = None if ann is None else round(_clamp01((float(ann) - (-0.20)) / (0.20 - (-0.20))) * 100, 1)
+    mdd_val = mdd.get("value")
+    score_drawdown = None if mdd_val is None else round(_clamp01((float(mdd_val) - (-0.50)) / (0.0 - (-0.50))) * 100, 1)
+    vol = stats.get("volatility")
+    score_vol = None if vol is None else round(_clamp01((0.35 - float(vol)) / (0.35 - 0.05)) * 100, 1)
+    monthly_win = stats.get("monthly_win")
+    score_month = None if monthly_win is None else round(_clamp01(float(monthly_win)) * 100, 1)
+
+    fee_m = safe_float(basic.get("m_fee")); fee_c = safe_float(basic.get("c_fee")); fee_s = safe_float(basic.get("s_fee"))
+    fee_parts = [float(v) for v in (fee_m, fee_c, fee_s) if v is not None]
+    fee_total = sum(fee_parts) if fee_parts else None
+    score_fee = None if fee_total is None else round(_clamp01((2.0 - fee_total) / (2.0 - 0.2)) * 100, 1)
+    score_div = None if total_ratio is None else round(_clamp01((80.0 - float(total_ratio)) / (80.0 - 20.0)) * 100, 1)
+
+    radar = {
+        "title": "基金大白话解读 · 蛛网图",
+        "dimensions": [
+            {"name": "历史收益", "score": score_return, "note": f"年化 {fmt_pct(ann, 2, signed=True)}"},
+            {"name": "回撤控制", "score": score_drawdown, "note": f"最大回撤 {fmt_pct(mdd_val, 2)}"},
+            {"name": "波动控制", "score": score_vol, "note": f"年化波动 {fmt_pct(vol, 2)}"},
+            {"name": "上涨月份占比", "score": score_month, "note": (f"{monthly_win*100:.0f}%（{stats.get('month_count')}个月）" if monthly_win is not None else "数据不足")},
+            {"name": "费用友好", "score": score_fee, "note": (f"年费合计约 {fee_total:.2f}%" if fee_total is not None else "费率不完整")},
+            {"name": "持仓分散", "score": score_div, "note": (f"前十大 {total_ratio:.1f}%（{concentration}）" if total_ratio is not None else "持仓数据不足")},
+        ],
+    }
+    st.subheader("蛛网分析图")
+    render_figure(build_summary_radar_figure, radar, "基金历史表现蛛网图（历史统计可视化）")
+    st.caption("说明：分数为历史指标线性映射（0-100），仅用于可视化对比，不是评级，也不构成投资建议。")
+
+
+def render_manager_radar(report) -> None:
+    tenure = report.tenure or {}
+    mdd = tenure.get("max_drawdown") or {}
+    t_ann = tenure.get("annualized")
+    score_ann = None if t_ann is None else round(_clamp01((float(t_ann) - (-0.20)) / (0.20 - (-0.20))) * 100, 1)
+    t_cum = tenure.get("cumulative")
+    score_cum = None if t_cum is None else round(_clamp01((float(t_cum) - (-0.50)) / (1.0 - (-0.50))) * 100, 1)
+    mdd_val = mdd.get("value")
+    score_mdd = None if mdd_val is None else round(_clamp01((float(mdd_val) - (-0.50)) / (0.0 - (-0.50))) * 100, 1)
+    vol = tenure.get("volatility")
+    score_vol = None if vol is None else round(_clamp01((0.35 - float(vol)) / (0.35 - 0.05)) * 100, 1)
+
+    # history consistency
+    score_hist = None
+    hist_note = "历史任职样本不足"
+    if report.hist_valid and report.hist_valid > 0:
+        win_rate = report.hist_positive / report.hist_valid
+        score_hist = round(_clamp01(win_rate) * 100, 1)
+        hist_note = f"上涨 {report.hist_positive}/{report.hist_valid} 段"
+
+    # peer
+    score_peer = None
+    peer_note = report.peer_reason or "同类样本不足"
+    if report.peer_count >= 3 and report.peer_rank is not None:
+        rank = int(report.peer_rank); n = int(report.peer_count)
+        score_peer = round(_clamp01((n - rank) / max(1, n - 1)) * 100, 1)
+        peer_note = f"同类{n}只中第{rank}位"
+
+    radar = {
+        "title": "基金经理业绩分析 · 蛛网图",
+        "dimensions": [
+            {"name": "任期年化", "score": score_ann, "note": fmt_pct(t_ann, 2, signed=True)},
+            {"name": "任期累计", "score": score_cum, "note": fmt_pct(t_cum, 2, signed=True)},
+            {"name": "回撤控制", "score": score_mdd, "note": f"任期回撤 {fmt_pct(mdd_val, 2)}"},
+            {"name": "波动控制", "score": score_vol, "note": f"年化波动 {fmt_pct(vol, 2)}"},
+            {"name": "历史任职胜率", "score": score_hist, "note": hist_note},
+            {"name": "同类相对位置", "score": score_peer, "note": peer_note},
+        ],
+    }
+    st.subheader("蛛网分析图")
+    render_figure(build_summary_radar_figure, radar, "基金经理历史表现蛛网图（历史统计可视化）")
+    st.caption("说明：分数为历史指标线性映射（0-100），仅用于可视化对比，不是评级，也不构成投资建议。")
+
+
 def render_manager_content(report) -> None:
     render_manager_header(report)
     st.divider()
@@ -985,6 +1069,8 @@ def render_manager_content(report) -> None:
     render_manager_history(report)
     st.divider()
     render_peer(report)
+    st.divider()
+    render_manager_radar(report)
 
 
 def render_manager_tab(peers: int) -> None:
