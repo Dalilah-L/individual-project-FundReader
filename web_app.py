@@ -1180,22 +1180,35 @@ def render_combined_summary_tab(peers: int) -> None:
     st.dataframe(pd.DataFrame(dim_rows), hide_index=True)
     st.caption("说明：分数是把历史指标做线性映射后的可视化结果，便于一眼看全貌；不是评级、不是排名、不是投资建议。")
 
-    # 简短综合事实（合并两部分）
-    st.markdown("#### 综合事实（简版）")
+    # 综合事实（合并基金解读 + 经理业绩分析，避免重复前两页图表细节）
+    st.markdown("#### 综合事实")
     fact_lines = []
-    fact_lines.append(f"- 基金历史：累计 {fmt_pct(stats.get('cumulative'), 2, signed=True)}，年化 {fmt_pct(ann, 2, signed=True)}，最大回撤 {fmt_pct(mdd_val, 2)}，波动 {stats.get('vol_label', '未知')}。")
-    if total_ratio is not None:
-        fact_lines.append(f"- 费用/持仓：{('年费合计约 %.2f%%' % fee_total) if fee_total is not None else '费率信息不完整'}；前十大持仓占比 {total_ratio:.1f}%（{concentration}）。")
-    else:
-        fact_lines.append(f"- 费用/持仓：{('年费合计约 %.2f%%' % fee_total) if fee_total is not None else '费率信息不完整'}；持仓占比数据不足。")
+    monthly_win = stats.get("monthly_win")
+    month_part = f"；上涨月份占比 {monthly_win * 100:.0f}%（{stats.get('month_count')}个月）" if monthly_win is not None and stats.get("month_count") else ""
+    mdd_part = f"最大回撤 {fmt_pct(mdd_val, 2)}"
+    if mdd_val is not None and mdd_val < 0:
+        mdd_part += f"（1万元历史最难受时约剩 {10000 * (1 + float(mdd_val)):,.0f} 元）"
+    fact_lines.append(
+        f"- **基金历史表现**：统计区间 {stats.get('days', '—')} 天，累计 {fmt_pct(stats.get('cumulative'), 2, signed=True)}，年化 {fmt_pct(ann, 2, signed=True)}，{mdd_part}，年化波动 {fmt_pct(vol, 2)}（{stats.get('vol_label', '未知')}）{month_part}。"
+    )
+    fee_part = (f"年费合计约 {fee_total:.2f}%" if fee_total is not None else "费率信息不完整")
+    hold_part = (f"前十大持仓占比 {total_ratio:.1f}%（{concentration}）" if total_ratio is not None else "持仓占比数据不足")
+    fact_lines.append(f"- **费用与持仓**：{fee_part}；{hold_part}。")
     if manager_report is not None:
         t = manager_report.tenure or {}
         tmdd = t.get("max_drawdown") or {}
-        peer_txt = peer_note
-        fact_lines.append(f"- 经理任职：{manager_report.primary_name} 任职 {t.get('days', '—')} 天，任期累计 {fmt_pct(t.get('cumulative'), 2, signed=True)}，任期年化 {fmt_pct(t.get('annualized'), 2, signed=True)}，任期回撤 {fmt_pct(tmdd.get('value'), 2)}。")
-        fact_lines.append(f"- 同类小样本：{peer_txt}。")
+        fact_lines.append(
+            f"- **经理任职表现**：{manager_report.primary_name}，任职 {t.get('days', '—')} 天（{fmt_years(t.get('days', 0))}），任期累计 {fmt_pct(t.get('cumulative'), 2, signed=True)}，任期年化 {fmt_pct(t.get('annualized'), 2, signed=True)}，任期最大回撤 {fmt_pct(tmdd.get('value'), 2)}。"
+        )
+        if manager_report.hist_valid > 0:
+            fact_lines.append(
+                f"- **经理历史任职**：可统计 {manager_report.hist_valid} 段，上涨 {manager_report.hist_positive} 段/下跌 {manager_report.hist_valid - manager_report.hist_positive} 段；任期年化均值 {fmt_pct(manager_report.hist_mean_ann, 2, signed=True)}，回撤中位数 {fmt_pct(manager_report.hist_median_mdd, 2)}。"
+            )
+        else:
+            fact_lines.append("- **经理历史任职**：可用于可靠统计的历史任职片段不足。")
+        fact_lines.append(f"- **同类小样本对比**：{peer_note}。")
     else:
-        fact_lines.append("- 经理任职/同类对比：本次未获取到经理分析数据。")
+        fact_lines.append("- **经理任职/同类对比**：本次未获取到经理分析数据。")
     st.markdown("\n".join(fact_lines))
 
     st.markdown(
