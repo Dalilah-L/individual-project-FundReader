@@ -199,14 +199,14 @@ def _align_peer_average(
 def analyze_manager(
     fetcher: FundFetcher,
     raw_code: str,
-    peer_limit: int = 20,
+    peer_limit: int = 10,
     history_limit: int = 5,
 ) -> ManagerReport:
     """
     分析一只基金的现任基金经理（若已无在任经理，则分析最后一位）。
 
     参数：
-      peer_limit   : 同类基金对比的样本数上限（小样本参考；默认 20）
+      peer_limit   : 同类基金对比的样本数上限（小样本参考；默认 10，最多可调到 20）
       history_limit: 展示该经理最近几段任职记录
     """
     ts_code, basic = fetcher.resolve_fund(raw_code)

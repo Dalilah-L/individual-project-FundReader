@@ -1332,7 +1332,7 @@ with st.sidebar:
         "同类对比样本数",
         min_value=3,
         max_value=20,
-        value=20,
+        value=10,
         help="数值越大多抓几只同类基金，结果更稳，但等待时间更长、更容易触发接口限流。",
     )
     if st.button("清空缓存 / 重新拉取", help="tushare 数据更新后，或想换一批同类样本时点这里。"):
