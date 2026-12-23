@@ -204,6 +204,18 @@ def show_error(exc: Exception) -> None:
         st.error(f"**程序遇到意外问题**\n\n{exc}")
 
 
+def safe_float(value) -> Optional[float]:
+    """尽量把值转成 float；失败时返回 None（用于费率等可缺失字段）。"""
+    try:
+        if value is None or (isinstance(value, float) and pd.isna(value)):
+            return None
+        if isinstance(value, str) and not value.strip():
+            return None
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def check_code(raw: str) -> Optional[str]:
     """校验基金代码格式，返回清理后的代码；不合法时在页面上提示并返回 None。"""
     code = (raw or "").strip()
